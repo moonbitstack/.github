@@ -1,0 +1,85 @@
+name: Open Items Board
+
+on:
+  schedule:
+    - cron: "23 2 1,16 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  board:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Generate open issues and PRs board
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+
+          def search(kind):
+              out = subprocess.check_output(
+                  ["gh", "search", kind, "--owner", "moonbitstack", "--state", "open",
+                   "--limit", "200", "--json", "repository,number,title,url,updatedAt"],
+                  text=True,
+              )
+              return json.loads(out)
+
+          issues = search("issues")
+          prs = search("prs")
+
+          lines = [
+              "# MoonBitStack Open Items Board",
+              "",
+              f"Open issues: {len(issues)} | Open PRs: {len(prs)}",
+              "",
+              "## Open Pull Requests",
+              "",
+              "| Repo | PR | Title | Updated |",
+              "|:--:|:--:|:--|:--:|",
+          ]
+          for p in sorted(prs, key=lambda x: (x["repository"]["nameWithOwner"], x["number"])):
+              repo = p["repository"]["nameWithOwner"]
+              lines.append(f"| {repo} | [#{p['number']}]({p['url']}) | {p['title']} | {p['updatedAt'][:10]} |")
+          if not prs:
+              lines.append("| — | — | None | — |")
+
+          lines += [
+              "",
+              "## Open Issues",
+              "",
+              "| Repo | Issue | Title | Updated |",
+              "|:--:|:--:|:--|:--:|",
+          ]
+          for i in sorted(issues, key=lambda x: (x["repository"]["nameWithOwner"], x["number"])):
+              repo = i["repository"]["nameWithOwner"]
+              lines.append(f"| {repo} | [#{i['number']}]({i['url']}) | {i['title']} | {i['updatedAt'][:10]} |")
+          if not issues:
+              lines.append("| — | — | None | — |")
+
+          content = "\n".join(lines) + "\n"
+          with open("BOARD.md", "w", encoding="utf-8") as f:
+              f.write(content)
+          import os
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(content)
+          PY
+      - name: Open PR if board changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$(git status --porcelain BOARD.md)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -B board/update
+            git add BOARD.md
+            git commit -m "chore(board): refresh open issues and PRs board."
+            git push -f origin board/update
+            gh pr create --base master --head board/update --title "Refresh open items board" --body "Automated open issues and PRs snapshot." || true
+          fi
