@@ -1,0 +1,114 @@
+name: Cron and Runner Audit
+
+on:
+  schedule:
+    - cron: "37 23 1,16 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Audit org cron slots and runner labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import collections
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          def gh_json(*args):
+              out = subprocess.check_output(["gh", *args], text=True)
+              return json.loads(out)
+
+          repos = gh_json(
+              "repo", "list", "moonbitstack",
+              "--no-archived", "--limit", "500",
+              "--json", "nameWithOwner,defaultBranchRef",
+          )
+
+          cron_re = re.compile(r'cron:\s*["\']([^"\']+)["\']')
+          valid_cron_re = re.compile(r'^(\d{1,2})\s+(\d{1,2})\s+1,16\s+\*\s+\*$')
+          stale_runner_re = re.compile(r'runs-on:\s*(ubuntu-latest|macos-latest|windows-latest)\b')
+
+          slots = collections.defaultdict(list)
+          bad_crons = []
+          stale_runners = []
+
+          for repo in sorted(repos, key=lambda r: r["nameWithOwner"]):
+              name = repo["nameWithOwner"]
+              try:
+                  entries = gh_json("api", f"repos/{name}/contents/.github/workflows")
+              except subprocess.CalledProcessError:
+                  continue
+              if not isinstance(entries, list):
+                  continue
+              for entry in entries:
+                  wf_name = entry.get("name", "")
+                  if not wf_name.endswith((".yml", ".yaml")):
+                      continue
+                  try:
+                      blob = gh_json("api", f"repos/{name}/contents/.github/workflows/{wf_name}")
+                      content = base64.b64decode(blob.get("content", "")).decode("utf-8", errors="ignore")
+                  except subprocess.CalledProcessError:
+                      continue
+                  for m in cron_re.finditer(content):
+                      expr = m.group(1).strip()
+                      vm = valid_cron_re.match(expr)
+                      if not vm:
+                          bad_crons.append((name, wf_name, expr))
+                      else:
+                          key = (int(vm.group(2)), int(vm.group(1)))
+                          slots[key].append((name, wf_name, expr))
+                  for m in stale_runner_re.finditer(content):
+                      stale_runners.append((name, wf_name, m.group(1)))
+
+          collisions = {k: v for k, v in slots.items() if len(v) > 1}
+
+          lines = [
+              "# Cron and Runner Audit",
+              "",
+              f"Repositories scanned: {len(repos)} | Scheduled entries: {sum(len(v) for v in slots.values())}",
+              "",
+          ]
+          if collisions:
+              lines += ["## Slot Collisions", "", "| Time (UTC) | Workflows |", "|:--:|:--|"]
+              for (h, m), items in sorted(collisions.items()):
+                  joined = ", ".join(f"{r}/{w}" for r, w, _ in items)
+                  lines.append(f"| {h:02d}:{m:02d} | {joined} |")
+              lines.append("")
+          if bad_crons:
+              lines += ["## Non-Standard Schedules", "", "| Repo | Workflow | Cron |", "|:--:|:--:|:--:|"]
+              for r, w, expr in bad_crons:
+                  lines.append(f"| {r} | {w} | `{expr}` |")
+              lines.append("")
+          if stale_runners:
+              lines += ["## Lagging Runner Labels", "", "| Repo | Workflow | Label |", "|:--:|:--:|:--:|"]
+              for r, w, label in stale_runners:
+                  lines.append(f"| {r} | {w} | `{label}` |")
+              lines.append("")
+          if not collisions and not bad_crons and not stale_runners:
+              lines.append("No collisions, non-standard schedules, or lagging runner labels found.")
+
+          report = "\n".join(lines) + "\n"
+          print(report)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(report)
+
+          if collisions or bad_crons or stale_runners:
+              sys.exit(1)
+          PY

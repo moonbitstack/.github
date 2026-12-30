@@ -1,0 +1,75 @@
+name: Reusable E2E
+
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        description: Node.js version
+        type: string
+        required: false
+        default: "24"
+      e2e_cmd:
+        description: Command to run black-box E2E tests
+        type: string
+        required: false
+        default: npm run e2e
+      live_wire_cmd:
+        description: Optional background server command for stateful E2E runs
+        type: string
+        required: false
+        default: ""
+      timeout_minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 20
+    secrets:
+      DEEPSEEK_API_KEY:
+        description: API key for Midscene vision-guided E2E checks
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Install dependencies
+        run: |
+          if [ -f package.json ]; then
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run black-box E2E suite
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          E2E_CMD: ${{ inputs.e2e_cmd }}
+          LIVE_WIRE_CMD: ${{ inputs.live_wire_cmd }}
+        run: |
+          set -euo pipefail
+          bg_pid=""
+          cleanup() {
+            if [ -n "$bg_pid" ] && kill -0 "$bg_pid" 2>/dev/null; then
+              kill "$bg_pid" 2>/dev/null || true
+              wait "$bg_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "$LIVE_WIRE_CMD" ]; then
+            bash -c "$LIVE_WIRE_CMD" &
+            bg_pid=$!
+          fi
+          bash -c "$E2E_CMD"

@@ -1,0 +1,97 @@
+name: Reusable Prove and Size Gate
+
+on:
+  workflow_call:
+    inputs:
+      laws_path:
+        description: Path to formal proof package
+        type: string
+        required: false
+        default: src/laws
+      run_bench:
+        description: Run moon bench on native target
+        type: boolean
+        required: false
+        default: true
+      wasm_size_limit:
+        description: Max release wasm/wasm-gc artifact size in bytes
+        type: number
+        required: false
+        default: 65536
+      timeout_minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install Z3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+
+      - name: Run moon prove
+        env:
+          LAWS_PATH: ${{ inputs.laws_path }}
+        run: |
+          moon version --all
+          moon update
+          if [ -d "$LAWS_PATH" ]; then
+            moon prove "$LAWS_PATH"
+          else
+            echo "No laws directory at $LAWS_PATH; skipping prove."
+          fi
+
+  bench-size:
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Toolchain info and update
+        run: |
+          moon version --all
+          moon update
+
+      - name: Run native benchmarks
+        if: inputs.run_bench
+        run: moon bench --target native
+
+      - name: Check release Wasm sizes
+        env:
+          WASM_SIZE_LIMIT: ${{ inputs.wasm_size_limit }}
+        run: |
+          shopt -s nullglob
+          moon build --target wasm --release
+          moon build --target wasm-gc --release
+          for f in _build/wasm/release/build/examples/*/*.wasm _build/wasm/release/build/cmd/*/*.wasm _build/wasm-gc/release/build/examples/*/*.wasm _build/wasm-gc/release/build/cmd/*/*.wasm; do
+            size=$(wc -c < "$f")
+            echo "$f: $size bytes (limit $WASM_SIZE_LIMIT)"
+            if [ "$size" -gt "$WASM_SIZE_LIMIT" ]; then
+              echo "::error::Wasm size gate exceeded $WASM_SIZE_LIMIT bytes: $f ($size)"
+              exit 1
+            fi
+          done

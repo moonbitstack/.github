@@ -1,0 +1,120 @@
+name: Reusable CI
+
+on:
+  workflow_call:
+    inputs:
+      os_matrix:
+        description: JSON array of runner OS labels
+        type: string
+        required: false
+        default: '["ubuntu-26.04","macos-26","windows-2025"]'
+      extra_apt_pkgs:
+        description: Space-separated apt packages to install on Linux
+        type: string
+        required: false
+        default: ""
+      run_examples:
+        description: Run native executable examples on Linux
+        type: boolean
+        required: false
+        default: true
+      run_skills:
+        description: Validate docs/skills/*/SKILL.md on Linux
+        type: boolean
+        required: false
+        default: true
+      run_snippets:
+        description: Run scripts/check_snippets.py on Linux when present
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os_matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install extra apt packages
+        if: runner.os == 'Linux' && inputs.extra_apt_pkgs != ''
+        env:
+          EXTRA_APT_PKGS: ${{ inputs.extra_apt_pkgs }}
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y $EXTRA_APT_PKGS
+
+      - name: Install MoonBit (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install MoonBit (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          "C:\Users\runneradmin\.moon\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Toolchain info and update
+        run: |
+          moon version --all
+          moon update
+
+      - name: Check all targets
+        run: moon check --target all --deny-warn
+
+      - name: Build all targets
+        run: moon build --target all
+
+      - name: Test all targets
+        run: moon test --target all
+
+      - name: Run native examples
+        if: runner.os == 'Linux' && inputs.run_examples
+        run: |
+          shopt -s nullglob
+          for dir in src/examples/*/; do
+            [ -f "$dir/moon.pkg" ] || continue
+            if grep -q 'kind: "executable"' "$dir/moon.pkg" && ! grep -q 'supported_targets = "js"' "$dir/moon.pkg"; then
+              moon run "$dir" --target native > /dev/null
+            fi
+          done
+
+      - name: Verify formatting
+        run: |
+          moon fmt
+          git diff --exit-code
+
+      - name: Verify generated interfaces
+        run: |
+          moon info --target all
+          git diff --exit-code
+
+      - name: Validate Agent Skills
+        if: runner.os == 'Linux' && inputs.run_skills
+        run: |
+          shopt -s nullglob
+          for dir in docs/skills/*/; do
+            case "$dir" in *CHANGE-ME*) continue ;; esac
+            [ -f "$dir/SKILL.md" ] || continue
+            pipx run --spec skills-ref agentskills validate "$dir"
+          done
+
+      - name: Check documentation snippets
+        if: runner.os == 'Linux' && inputs.run_snippets
+        run: |
+          if [ -f scripts/check_snippets.py ]; then
+            python3 scripts/check_snippets.py
+          fi

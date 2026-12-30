@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability report
+    url: https://github.com/moonbitstack/.github/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Documentation and module catalogue
+    url: https://moonbitstack.github.io
+    about: Check module APIs, guides, and current versions before filing a report.
+  - name: Published packages on mooncakes
+    url: https://mooncakes.io/user/moonbitstack
+    about: Browse released versions and package metadata.

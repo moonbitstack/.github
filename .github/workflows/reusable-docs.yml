@@ -1,0 +1,70 @@
+name: Reusable Docs
+
+on:
+  workflow_call:
+    inputs:
+      docs_path:
+        description: Directory uploaded to GitHub Pages
+        type: string
+        required: false
+        default: docs
+      gen_api_cmd:
+        description: Command to regenerate API docs
+        type: string
+        required: false
+        default: python3 scripts/gen_api.py
+      check_site_cmd:
+        description: Command to validate static site output
+        type: string
+        required: false
+        default: python3 scripts/check_site.py
+      deploy:
+        description: Deploy uploaded artifact to GitHub Pages
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify generated API docs are current
+        env:
+          GEN_API_CMD: ${{ inputs.gen_api_cmd }}
+        run: |
+          if [ -n "$GEN_API_CMD" ] && [ -f scripts/gen_api.py ]; then
+            bash -c "$GEN_API_CMD"
+            git diff --exit-code
+          fi
+
+      - name: Validate docs site
+        env:
+          CHECK_SITE_CMD: ${{ inputs.check_site_cmd }}
+        run: |
+          if [ -n "$CHECK_SITE_CMD" ] && [ -f scripts/check_site.py ]; then
+            bash -c "$CHECK_SITE_CMD"
+          fi
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ inputs.docs_path }}
+
+  deploy:
+    needs: build
+    if: inputs.deploy
+    runs-on: ubuntu-26.04
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5

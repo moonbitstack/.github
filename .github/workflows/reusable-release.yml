@@ -1,0 +1,129 @@
+name: Reusable Release
+
+on:
+  workflow_call:
+    inputs:
+      has_skills:
+        description: Publish docs/skills/* at the module version
+        type: boolean
+        required: false
+        default: true
+      site_repo:
+        description: Organization site repository for release dispatch
+        type: string
+        required: false
+        default: moonbitstack/moonbitstack.github.io
+    secrets:
+      MOONCAKES_CREDENTIALS:
+        description: mooncakes credentials JSON
+        required: false
+      SITE_DISPATCH_TOKEN:
+        description: Token used to dispatch released event to org site
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Check and test all targets
+        run: |
+          moon update
+          moon check --target all --deny-warn
+          moon test --target all
+
+  publish:
+    needs: test
+    if: vars.MOONCAKES_PUBLISH == 'true'
+    runs-on: ubuntu-26.04
+    environment: mooncakes
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Verify tag and namespace
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' moon.mod)"
+          grep -q '^name = "moonbitstack/' moon.mod || { echo "::error::moon.mod is not under moonbitstack"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "${GITHUB_REF_NAME##*v}" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match moon.mod version $version"
+            exit 1
+          fi
+
+      - name: Publish module
+        env:
+          CREDENTIALS: ${{ secrets.MOONCAKES_CREDENTIALS }}
+        run: |
+          if [ -z "$CREDENTIALS" ]; then
+            echo "::error::MOONCAKES_CREDENTIALS is not available"
+            exit 1
+          fi
+          trap 'rm -f ~/.moon/credentials.json' EXIT
+          printf '%s' "$CREDENTIALS" > ~/.moon/credentials.json
+          moon update
+          moon publish
+
+      - name: Notify organization site
+        env:
+          TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+          SITE_REPO: ${{ inputs.site_repo }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "No SITE_DISPATCH_TOKEN set; site will sync on schedule."
+            exit 0
+          fi
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${SITE_REPO}/dispatches" \
+            -d '{"event_type":"released"}'
+
+  skills:
+    needs: publish
+    if: inputs.has_skills && vars.MOONCAKES_PUBLISH == 'true'
+    runs-on: ubuntu-26.04
+    environment: mooncakes
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Publish Agent Skills
+        env:
+          CREDENTIALS: ${{ secrets.MOONCAKES_CREDENTIALS }}
+        run: |
+          if [ -z "$CREDENTIALS" ]; then
+            echo "::error::MOONCAKES_CREDENTIALS is not available"
+            exit 1
+          fi
+          shopt -s nullglob
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' moon.mod)"
+          trap 'rm -f ~/.moon/credentials.json' EXIT
+          printf '%s' "$CREDENTIALS" > ~/.moon/credentials.json
+          moon update
+          for dir in docs/skills/*/; do
+            [ -f "$dir/SKILL.md" ] || continue
+            moonx moonbit-community/skills --moon-home "$HOME/.moon" publish "$dir" --version "$version"
+          done
